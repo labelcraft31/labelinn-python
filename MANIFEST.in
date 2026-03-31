@@ -1,0 +1,4 @@
+include LICENSE
+include CHANGELOG.md
+include labelinn/py.typed
+recursive-include labelinn *.py *.pyi

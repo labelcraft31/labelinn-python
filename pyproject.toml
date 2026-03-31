@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labelinn"
+version = "1.1.0"
+description = "Official Python SDK for the LabelInn Cloud Print API. Send labels to Zebra, TSC, and Honeywell thermal printers from any system."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.8"
+authors = [
+    {name = "LabelInn", email = "support@labelinn.com"},
+]
+keywords = [
+    "labelinn",
+    "label",
+    "printer",
+    "zebra",
+    "tsc",
+    "honeywell",
+    "zpl",
+    "barcode",
+    "thermal",
+    "cloud-print",
+    "shipping",
+    "warehouse",
+    "logistics",
+    "ecommerce",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Printing",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Hardware",
+    "Typing :: Typed",
+]
+dependencies = [
+    "requests>=2.25.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "mypy>=1.0",
+    "ruff>=0.1.0",
+    "responses>=0.23.0",
+]
+
+[project.urls]
+Homepage = "https://labelinn.com"
+Documentation = "https://labelinn.com/developers"
+Repository = "https://github.com/ArisHub/labelinn-python"
+Issues = "https://github.com/ArisHub/labelinn-python/issues"
+Changelog = "https://github.com/ArisHub/labelinn-python/blob/main/CHANGELOG.md"
+
+[project.scripts]
+labelinn = "labelinn.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["labelinn*"]
+
+[tool.setuptools.package-data]
+labelinn = ["py.typed"]
+
+[tool.ruff]
+target-version = "py38"
+line-length = 100
+
+[tool.mypy]
+python_version = "3.8"
+strict = true

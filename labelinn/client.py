@@ -4,11 +4,17 @@ from typing import Optional
 
 from labelinn.http_client import HttpClient
 from labelinn.resources import (
+    AnalyticsResource,
+    AuditResource,
     ConnectResource,
     DesignsResource,
     FleetGroupsResource,
     FleetResource,
     PrintResource,
+    RenderResource,
+    RulesResource,
+    SitesResource,
+    UsageResource,
     WebhooksResource,
 )
 
@@ -67,6 +73,24 @@ class LabelInn:
 
         self.connect = ConnectResource(self._http)
         """Data Connect — enterprise data ingestion (SAP, Oracle, CSV, XML, JSON)."""
+
+        self.render = RenderResource(self._http)
+        """Cloud label rendering."""
+
+        self.rules = RulesResource(self._http)
+        """No-code automation rules engine."""
+
+        self.audit = AuditResource(self._http)
+        """Audit trail and compliance management."""
+
+        self.sites = SitesResource(self._http)
+        """Multi-site management and geo-routing."""
+
+        self.analytics = AnalyticsResource(self._http)
+        """Predictive analytics and digital twin."""
+
+        self.usage = UsageResource(self._http)
+        """Quota and usage tracking."""
 
     @property
     def is_test_mode(self) -> bool:

@@ -339,6 +339,54 @@ def cmd_login(args: argparse.Namespace) -> None:
     print("  You can now run commands without --key flag.")
 
 
+def cmd_discover(args: argparse.Namespace) -> None:
+    client = _get_client(args)
+    action: Optional[str] = getattr(args, "action", None)
+    json_out = getattr(args, "json_output", False)
+
+    if action == "status":
+        session_id = args.session_id
+        result = client.fleet.get_discovery_status(session_id)
+        if json_out:
+            _output(result)
+        else:
+            data = result if isinstance(result, dict) else {}
+            print(f"Session: {data.get('session_id', session_id)}")
+            print(f"Status:  {data.get('status', '?')}")
+            printers = data.get("printers", [])
+            if printers:
+                print(f"Found {len(printers)} printer(s):")
+                _table(printers, ["name", "address", "brand", "connection_type", "is_thermal"])
+            else:
+                print("No printers found yet.")
+    elif action == "add":
+        session_id = args.session_id
+        address = args.address
+        name = getattr(args, "printer_name", None)
+        result = client.fleet.add_discovered_printer(session_id, address, name=name)
+        if json_out:
+            _output(result)
+        else:
+            data = result if isinstance(result, dict) else {}
+            print("Printer added to fleet")
+            print(f"  ID:     {data.get('id', '?')}")
+            print(f"  Name:   {data.get('name', '?')}")
+            print(f"  Status: {data.get('status', '?')}")
+    else:
+        # Start discovery
+        device_id = getattr(args, "device_id", None)
+        result = client.fleet.start_discovery(device_id=device_id)
+        if json_out:
+            _output(result)
+        else:
+            data = result if isinstance(result, dict) else {}
+            print("Discovery session started")
+            print(f"  Session ID: {data.get('session_id', '?')}")
+            print(f"  Status:     {data.get('status', '?')}")
+            sid = data.get("session_id", "<session_id>")
+            print(f"\nPoll results with: labelinn discover status {sid}")
+
+
 def cmd_webhooks(args: argparse.Namespace) -> None:
     client = _get_client(args)
     action: Optional[str] = getattr(args, "action", None)
@@ -582,6 +630,18 @@ def main() -> None:
     grp_delete = grp_sub.add_parser("delete", help="Delete a group")
     grp_delete.add_argument("group_id", help="Group ID")
 
+    # discover
+    p_discover = sub.add_parser("discover", help="Auto-discover printers on the network")
+    disc_sub = p_discover.add_subparsers(dest="action")
+    disc_start = disc_sub.add_parser("start", help="Start a discovery session")
+    disc_start.add_argument("--device", dest="device_id", help="Edge Server device ID")
+    disc_status = disc_sub.add_parser("status", help="Check discovery session status")
+    disc_status.add_argument("session_id", help="Discovery session ID")
+    disc_add = disc_sub.add_parser("add", help="Add a discovered printer to fleet")
+    disc_add.add_argument("session_id", help="Discovery session ID")
+    disc_add.add_argument("--address", required=True, help="Printer address")
+    disc_add.add_argument("--name", dest="printer_name", help="Printer name")
+
     # designs
     p_designs = sub.add_parser("designs", help="List or inspect designs")
     p_designs.add_argument("design_id", nargs="?", help="Design ID for details")
@@ -687,6 +747,7 @@ def main() -> None:
             "batch": cmd_batch,
             "groups": cmd_groups,
             "designs": cmd_designs,
+            "discover": cmd_discover,
             "webhooks": cmd_webhooks,
             "connect": cmd_connect,
             "login": cmd_login,

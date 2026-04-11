@@ -243,6 +243,45 @@ class FleetResource:
             body["gap_mm"] = gap_mm
         return self._http.put(f"/fleet/printers/{printer_id}/media", body)
 
+    # ── Discovery ──
+
+    def start_discovery(self, *, device_id: Optional[str] = None) -> Any:
+        """Start a printer auto-discovery session.
+
+        A device running the LabelInn desktop app will scan for USB,
+        network, and Bluetooth printers.
+
+        Args:
+            device_id: Target a specific device (optional).
+        """
+        body: Dict[str, Any] = {}
+        if device_id is not None:
+            body["device_id"] = device_id
+        return self._http.post("/fleet/discover", body or None)
+
+    def get_discovery_status(self, session_id: str) -> Any:
+        """Poll a discovery session for results.
+
+        Args:
+            session_id: Session ID from start_discovery.
+        """
+        return self._http.get(f"/fleet/discover/{session_id}")
+
+    def add_discovered_printer(
+        self, session_id: str, *, address: str, name: Optional[str] = None
+    ) -> Any:
+        """Add a discovered printer to your fleet.
+
+        Args:
+            session_id: Discovery session ID.
+            address: Printer address from discovery results.
+            name: Custom display name (optional).
+        """
+        body: Dict[str, Any] = {"address": address}
+        if name is not None:
+            body["name"] = name
+        return self._http.post(f"/fleet/discover/{session_id}/add", body)
+
 
 class DesignsResource:
     """Label design and template management.
@@ -333,16 +372,49 @@ class DesignsResource:
         return self._http.post(f"/designs/{design_id}/print", body)
 
     def revisions(self, design_id: str, *, limit: Optional[int] = None) -> Any:
-        """List revision history for a design.
-
-        Args:
-            design_id: The design ID.
-            limit: Max number of revisions to return.
-        """
         params: Dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
         return self._http.get(f"/designs/{design_id}/revisions", params=params or None)
+
+    # ── Publish & Snapshots ──
+
+    def publish(self, design_id: str, **params: Any) -> Any:
+        """Publish a design version."""
+        return self._http.post(f"/designs/{design_id}/publish", params or None)
+
+    def list_snapshots(self, design_id: str, *, limit: Optional[int] = None) -> Any:
+        """List published snapshots of a design."""
+        params: Dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        return self._http.get(f"/designs/{design_id}/snapshots", params=params or None)
+
+    def get_snapshot(self, design_id: str, snapshot_id: str) -> Any:
+        """Get a specific snapshot."""
+        return self._http.get(f"/designs/{design_id}/snapshots/{snapshot_id}")
+
+    # ── Pages (multi-page labels) ──
+
+    def list_pages(self, design_id: str) -> Any:
+        """List pages in a multi-page design."""
+        return self._http.get(f"/designs/{design_id}/pages")
+
+    def list_page_elements(self, design_id: str, page_id: str) -> Any:
+        """List elements on a specific page."""
+        return self._http.get(f"/designs/{design_id}/pages/{page_id}/elements")
+
+    def add_page_element(self, design_id: str, page_id: str, **params: Any) -> Any:
+        """Add an element to a specific page."""
+        return self._http.post(f"/designs/{design_id}/pages/{page_id}/elements", params)
+
+    def update_page_element(self, design_id: str, page_id: str, element_id: str, **params: Any) -> Any:
+        """Update an element on a specific page."""
+        return self._http.patch(f"/designs/{design_id}/pages/{page_id}/elements/{element_id}", params)
+
+    def delete_page_element(self, design_id: str, page_id: str, element_id: str) -> Any:
+        """Delete an element from a specific page."""
+        return self._http.delete(f"/designs/{design_id}/pages/{page_id}/elements/{element_id}")
 
 
 class WebhooksResource:
@@ -430,6 +502,14 @@ class WebhooksResource:
         if limit is not None:
             params["limit"] = limit
         return self._http.get(f"/webhooks/{webhook_id}/deliveries", params=params or None)
+
+    def get(self, webhook_id: str) -> Any:
+        """Get a single webhook by ID."""
+        return self._http.get(f"/webhooks/{webhook_id}")
+
+    def events(self) -> Any:
+        """List all available webhook event types."""
+        return self._http.get("/webhooks/events")
 
 
 class ConnectResource:
@@ -560,3 +640,217 @@ class ConnectResource:
         """Print labels from connector data."""
         body: Dict[str, Any] = {"printer_id": printer_id, "design_id": design_id, **kwargs}
         return self._http.post(f"/connect/sources/{source_id}/print", body)
+
+
+# ─── Resource: Render-as-a-Service ─────────────────────────────
+
+class RenderResource:
+    """Cloud label rendering without a local printer."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create(self, **params: Any) -> Any:
+        """Render a label to image."""
+        return self._http.post("/render", params)
+
+    def html(self, **params: Any) -> Any:
+        """Render HTML content to image."""
+        return self._http.post("/render/html", params)
+
+    def get(self, render_id: str) -> Any:
+        """Get render job status."""
+        return self._http.get(f"/render/{render_id}")
+
+    def get_image(self, render_id: str) -> Any:
+        """Get the rendered image."""
+        return self._http.get(f"/render/{render_id}/image")
+
+
+# ─── Resource: Rules Engine ────────────────────────────────────
+
+class RulesResource:
+    """No-code automation rules."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create(self, **params: Any) -> Any:
+        """Create a rule."""
+        return self._http.post("/rules", params)
+
+    def list(self, **params: Any) -> Any:
+        """List rules."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/rules", params=clean or None)
+
+    def get(self, rule_id: str) -> Any:
+        """Get a rule by ID."""
+        return self._http.get(f"/rules/{rule_id}")
+
+    def update(self, rule_id: str, **params: Any) -> Any:
+        """Update a rule."""
+        return self._http.put(f"/rules/{rule_id}", params)
+
+    def delete(self, rule_id: str) -> Any:
+        """Delete a rule."""
+        return self._http.delete(f"/rules/{rule_id}")
+
+    def test(self, rule_id: str, **sample_data: Any) -> Any:
+        """Test a rule with sample data."""
+        return self._http.post(f"/rules/{rule_id}/test", sample_data)
+
+
+# ─── Resource: Audit & Compliance ──────────────────────────────
+
+class AuditResource:
+    """Audit trail and compliance management."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+        self.compliance = ComplianceResource(http)
+
+    def list(self, **params: Any) -> Any:
+        """Query audit trail."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/audit/trail", params=clean or None)
+
+    def get(self, entry_id: str) -> Any:
+        """Get a single audit entry."""
+        return self._http.get(f"/audit/trail/{entry_id}")
+
+    def summary(self, **params: Any) -> Any:
+        """Get audit summary."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/audit/summary", params=clean or None)
+
+    def ingest(self, events: List[Dict[str, Any]]) -> Any:
+        """Ingest audit events in bulk."""
+        return self._http.post("/audit/ingest", {"events": events})
+
+
+class ComplianceResource:
+    """Serialization pool management for regulatory compliance."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create_pool(self, **params: Any) -> Any:
+        """Create a serialization pool."""
+        return self._http.post("/audit/compliance/pools", params)
+
+    def list_pools(self, **params: Any) -> Any:
+        """List serialization pools."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/audit/compliance/pools", params=clean or None)
+
+    def get_pool(self, pool_id: str) -> Any:
+        """Get pool details."""
+        return self._http.get(f"/audit/compliance/pools/{pool_id}")
+
+    def allocate(self, pool_id: str, **params: Any) -> Any:
+        """Allocate serial numbers from a pool."""
+        return self._http.post(f"/audit/compliance/pools/{pool_id}/allocate", params)
+
+    def void(self, pool_id: str, **params: Any) -> Any:
+        """Void serial numbers."""
+        return self._http.post(f"/audit/compliance/pools/{pool_id}/void", params)
+
+    def report(self, pool_id: str) -> Any:
+        """Get compliance report for a pool."""
+        return self._http.get(f"/audit/compliance/pools/{pool_id}/report")
+
+
+# ─── Resource: Sites & Geo-Routing ─────────────────────────────
+
+class SitesResource:
+    """Multi-site management and geo-routing."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create(self, **params: Any) -> Any:
+        """Create a site."""
+        return self._http.post("/sites", params)
+
+    def list(self, **params: Any) -> Any:
+        """List all sites."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/sites", params=clean or None)
+
+    def get(self, site_id: str) -> Any:
+        """Get site details."""
+        return self._http.get(f"/sites/{site_id}")
+
+    def update(self, site_id: str, **params: Any) -> Any:
+        """Update a site."""
+        return self._http.put(f"/sites/{site_id}", params)
+
+    def delete(self, site_id: str) -> Any:
+        """Delete a site."""
+        return self._http.delete(f"/sites/{site_id}")
+
+    def nearest(self, *, lat: float, lng: float) -> Any:
+        """Find the nearest site to coordinates."""
+        return self._http.get("/sites/nearest", params={"lat": lat, "lng": lng})
+
+    def assign_printers(self, site_id: str, **params: Any) -> Any:
+        """Assign printers to a site."""
+        return self._http.post(f"/sites/{site_id}/printers", params)
+
+    def remove_printer(self, site_id: str, printer_id: str) -> Any:
+        """Remove a printer from a site."""
+        return self._http.delete(f"/sites/{site_id}/printers/{printer_id}")
+
+    def analytics(self, site_id: str, **params: Any) -> Any:
+        """Get analytics for a site."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get(f"/sites/{site_id}/analytics", params=clean or None)
+
+
+# ─── Resource: Analytics ────────────────────────────────────────
+
+class AnalyticsResource:
+    """Predictive analytics and digital twin."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def predictions(self, printer_id: str) -> Any:
+        """Get supply predictions for a printer."""
+        return self._http.get(f"/analytics/predictions/{printer_id}")
+
+    def fleet_trends(self, **params: Any) -> Any:
+        """Get fleet-wide trend data."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/analytics/fleet/trends", params=clean or None)
+
+    def quality_score(self, printer_id: str) -> Any:
+        """Get print quality score for a printer."""
+        return self._http.get(f"/analytics/quality/{printer_id}")
+
+    def simulate(self, **params: Any) -> Any:
+        """Run a digital twin simulation."""
+        return self._http.post("/analytics/digital-twin/simulate", params)
+
+    def compare(self, **params: Any) -> Any:
+        """Compare digital twin scenarios."""
+        return self._http.post("/analytics/digital-twin/compare", params)
+
+
+# ─── Resource: Usage ────────────────────────────────────────────
+
+class UsageResource:
+    """Quota and usage tracking."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def summary(self) -> Any:
+        """Get current usage summary and limits."""
+        return self._http.get("/usage")
+
+    def daily(self, **params: Any) -> Any:
+        """Get daily usage breakdown."""
+        clean = {k: v for k, v in params.items() if v is not None}
+        return self._http.get("/usage/daily", params=clean or None)

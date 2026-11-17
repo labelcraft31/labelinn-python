@@ -1,8 +1,25 @@
 """API resource classes for LabelInn."""
 
+import base64  # UNIFIED PRINTERS R3
+import hashlib
+import hmac
+import json
+import os  # UNIFIED PRINTERS R3
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import quote
 
+from labelinn.errors import LabelInnError  # UNIFIED PRINTERS R3
 from labelinn.http_client import HttpClient
+
+
+#: Valid ``office["fill_order"]`` values: the order labels are laid onto a
+#: sheet's cells (corner and direction). The server default is ``"top_left_lr"``.
+OFFICE_FILL_ORDERS = ("top_left_lr", "top_right_rl", "bottom_left_lr", "bottom_right_rl")
+
+
+def _seg(value: Any) -> str:
+    """Encode one URL path segment."""
+    return quote(str(value), safe="")
 
 
 class PrintResource:
@@ -35,6 +52,8 @@ class PrintResource:
         media_width_mm: Optional[float] = None,
         media_height_mm: Optional[float] = None,
         idempotency_key: Optional[str] = None,
+        office: Optional[Dict[str, Any]] = None,  # UNIFIED PRINTERS
+        upload_id: Optional[str] = None,  # UNIFIED PRINTERS R3
     ) -> Any:
         """Submit a print job.
 
@@ -43,6 +62,10 @@ class PrintResource:
             payload_type: One of ``"zpl"``, ``"image"``, or ``"template"``.
             payload_data: Raw ZPL string or base64 image data.
             image_url: HTTPS URL to an image (for ``payload_type="image"``).
+                UNIFIED PRINTERS: on an office printer whose
+                ``office.payload_types`` includes ``"image"``, the image may
+                also be a PDF; without ``media_width_mm``/``media_height_mm``
+                it prints one full page per image / PDF page (fitted).
             design_id: Template design ID (for ``payload_type="template"``).
             data: Variable values to fill into the template.
             job_name: Human-readable job label.
@@ -50,9 +73,30 @@ class PrintResource:
             media_width_mm: Label width override in millimetres.
             media_height_mm: Label height override in millimetres.
             idempotency_key: Unique key to prevent duplicate prints.
+            office: UNIFIED PRINTERS: sheet options for an office (A4/Letter)
+                printer: ``{"sheet": "a4-21"}`` (or ``"a4-1"`` full page,
+                ``"us-1"``, ``"us-30"``), or ``{"grid": {"cols", "rows",
+                "label_width_mm", "label_height_mm", "left_mm"?, "top_mm"?,
+                "h_gap_mm"?, "v_gap_mm"?}}``, plus ``paper`` (a4/letter/a5/legal),
+                ``start_at`` (1-based first cell), ``collate`` (bool), ``color``
+                (color/grayscale/black_white) and ``fill_order`` (one of
+                :data:`labelinn.resources.OFFICE_FILL_ORDERS`; default
+                ``"top_left_lr"``). Refused on a label printer with
+                ``OFFICE_OPTIONS_FOR_LABEL_PRINTER``. ZPL to an office printer
+                is refused with ``OFFICE_PRINTER_NEEDS_DESIGN``; ZPL to an
+                ESC/POS, Phomemo, DYMO or Brother QL printer with
+                ``PRINTER_LANGUAGE_MISMATCH``; so is a bare ``image`` to an
+                Epson colour printer (send a ``template``).
+            upload_id: UNIFIED PRINTERS R3: a file sent through
+                :meth:`create_upload` / :meth:`upload_file` (for
+                ``payload_type="image"``), instead of ``payload_data`` /
+                ``image_url``. ``image_url`` itself accepts files up to 25 MB
+                (the API stages anything over 500 KB).
 
         Returns:
-            The created print job object.
+            The created print job object (UNIFIED PRINTERS R3: may include
+            ``upload_id``, ``file_size_bytes``, ``file_kind``,
+            ``failure_code``, ``requeue_count``, ``receipt_fit``).
         """
         body: Dict[str, Any] = {
             "printer_id": printer_id,
@@ -74,6 +118,10 @@ class PrintResource:
             body["media_width_mm"] = media_width_mm
         if media_height_mm is not None:
             body["media_height_mm"] = media_height_mm
+        if office is not None:  # UNIFIED PRINTERS
+            body["office"] = office
+        if upload_id is not None:  # UNIFIED PRINTERS R3
+            body["upload_id"] = upload_id
         return self._http.post("/print/jobs", body, idempotency_key=idempotency_key)
 
     def list(
@@ -105,7 +153,12 @@ class PrintResource:
         return self._http.delete(f"/print/jobs/{job_id}")
 
     def reprint(self, job_id: str, **overrides: Any) -> Any:
-        """Reprint a previous job, optionally overriding fields."""
+        """Reprint a previous job, optionally overriding fields.
+
+        Overrides: ``printer_id``, ``copies``, ``data``, ``media_width_mm``,
+        ``media_height_mm``. Rows of a completed job are read back from its
+        audit record by the server, so ``data`` is not needed to repeat them.
+        """
         return self._http.post(f"/print/jobs/{job_id}/reprint", overrides or None)
 
     def retry(self, job_id: str, *, printer_id: Optional[str] = None) -> Any:
@@ -127,6 +180,157 @@ class PrintResource:
             jobs: Array of job parameter dicts.
         """
         return self._http.post("/print/batch", {"jobs": jobs})
+
+    # ── UNIFIED PRINTERS R3: large files (PDF / images up to 25 MB) ──
+
+    def create_upload(
+        self,
+        content_type: str,
+        size_bytes: int,
+        sha256: str,
+        file_name: Optional[str] = None,
+    ) -> Any:
+        """UNIFIED PRINTERS R3: reserve an upload slot (``POST /print/uploads``).
+
+        Returns ``{upload_id, upload_url, method, headers, expires_at,
+        max_bytes, max_pdf_pages, delete_after}``. ``upload_url`` is None with
+        a test key (nothing is written).
+        """
+        body: Dict[str, Any] = {
+            "content_type": content_type,
+            "size_bytes": size_bytes,
+            "sha256": sha256,
+        }
+        if file_name:
+            body["file_name"] = file_name
+        return self._http.post("/print/uploads", body)
+
+    def get_upload(self, upload_id: str) -> Any:
+        """UNIFIED PRINTERS R3: read an upload (``status`` "pending" | "ready")."""
+        return self._http.get(f"/print/uploads/{_seg(upload_id)}")
+
+    def upload_file(
+        self,
+        data: bytes,
+        content_type: Optional[str] = None,
+        file_name: Optional[str] = None,
+    ) -> str:
+        """UNIFIED PRINTERS R3: upload a file and return its ``upload_id``.
+
+        The content type is read from the first bytes when not given. The bytes
+        are PUT to the signed storage URL with exactly the returned headers and
+        no Authorization header. Files over 25 MB are refused before any request.
+        """
+        raw = bytes(data)
+        if not raw:
+            raise LabelInnError(status=0, code="INVALID_FIELD", message="The file is empty")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise LabelInnError(
+                status=413,
+                code="PAYLOAD_TOO_LARGE",
+                message=(
+                    f"The file is {len(raw)} bytes; a print upload is at most "
+                    f"{MAX_UPLOAD_BYTES} bytes (25 MB). Split the PDF into smaller jobs."
+                ),
+            )
+        ct = content_type or sniff_content_type(raw)
+        if not ct:
+            raise LabelInnError(
+                status=415,
+                code="UNSUPPORTED_MEDIA_TYPE",
+                message=(
+                    "Could not tell the file type from its bytes; pass content_type "
+                    "(application/pdf, image/png, image/jpeg, image/gif, image/bmp, "
+                    "image/webp or image/tiff)"
+                ),
+            )
+        digest = hashlib.sha256(raw).hexdigest()
+        slot = self.create_upload(ct, len(raw), digest, file_name)
+        if slot.get("upload_url"):
+            self._http.send_signed_upload(
+                slot["upload_url"], raw, slot.get("headers") or {}, slot.get("method") or "PUT",
+            )
+        return slot["upload_id"]
+
+    def print_file(
+        self,
+        printer_id: str,
+        file: Union[bytes, bytearray, memoryview, str, os.PathLike],
+        *,
+        content_type: Optional[str] = None,
+        file_name: Optional[str] = None,
+        job_name: Optional[str] = None,
+        copies: Optional[int] = None,
+        media_width_mm: Optional[float] = None,
+        media_height_mm: Optional[float] = None,
+        office: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Any:
+        """UNIFIED PRINTERS R3: print a PDF or image file (bytes or a path).
+
+        Small files (base64 at most 500 KB) go inline as ``payload_data``,
+        exactly like ``create(payload_type="image", payload_data=...)``; larger
+        ones (up to 25 MB) are uploaded first and printed by ``upload_id``.
+        """
+        if isinstance(file, (str, os.PathLike)):
+            with open(file, "rb") as fh:
+                raw = fh.read()
+            if not file_name:
+                file_name = os.path.basename(os.fspath(file))
+        else:
+            raw = bytes(file)
+        common: Dict[str, Any] = {
+            "printer_id": printer_id,
+            "payload_type": "image",
+            "job_name": job_name,
+            "copies": copies,
+            "media_width_mm": media_width_mm,
+            "media_height_mm": media_height_mm,
+            "office": office,
+            "idempotency_key": idempotency_key,
+        }
+        if _base64_len(len(raw)) <= INLINE_MAX_BASE64:
+            return self.create(payload_data=base64.b64encode(raw).decode("ascii"), **common)
+        upload_id = self.upload_file(raw, content_type, file_name)
+        return self.create(upload_id=upload_id, **common)
+
+
+# ── UNIFIED PRINTERS R3: file helpers ──
+
+INLINE_MAX_BASE64 = 500 * 1024
+"""UNIFIED PRINTERS R3: inline ``payload_data`` cap (base64 characters)."""
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+"""UNIFIED PRINTERS R3: largest file ``POST /print/uploads`` accepts (25 MB)."""
+
+
+def _base64_len(n: int) -> int:
+    """UNIFIED PRINTERS R3: length of the base64 text for ``n`` bytes."""
+    return -(-n // 3) * 4
+
+
+def sniff_content_type(b: bytes) -> Optional[str]:
+    """UNIFIED PRINTERS R3: content type from magic bytes, or None.
+
+    Same checks, same order as the API's ``sniffKind()``.
+    """
+    if not b or len(b) < 4:
+        return None
+    if b[:5] == b"%PDF-":
+        return "application/pdf"
+    if b[:4] == b"\x89PNG":
+        return "image/png"
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:3] == b"GIF":
+        return "image/gif"
+    if b[:2] == b"BM":
+        return "image/bmp"
+    if len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "image/webp"
+    if b[:4] in (b"II*\x00", b"MM\x00*"):
+        return "image/tiff"
+    return None
 
 
 class FleetGroupsResource:
@@ -181,8 +385,20 @@ class FleetResource:
         connection: Optional[str] = None,
         limit: Optional[int] = None,
         page_token: Optional[str] = None,
+        family: Optional[str] = None,  # UNIFIED PRINTERS
+        kind: Optional[str] = None,  # UNIFIED PRINTERS
     ) -> Any:
-        """List all printers with optional filters."""
+        """List all printers with optional filters.
+
+        UNIFIED PRINTERS: ``family`` is ``"label"`` or ``"office"``; ``kind`` is
+        ``"label"``, ``"receipt"``, ``"color"`` or ``"office"``. Each printer
+        carries ``kind``, ``family`` / ``printer_family`` and ``office`` (None
+        for label printers; for office printers it includes ``payload_types``:
+        ``["template"]`` or ``["template", "image"]``).
+
+        UNIFIED PRINTERS R3: receipt printers also carry ``receipt_roll_mm``
+        (58, 80 or None when unknown) and ``receipt_printable_mm`` (48 or 72).
+        """
         params: Dict[str, Any] = {}
         if status is not None:
             params["status"] = status
@@ -190,11 +406,27 @@ class FleetResource:
             params["type"] = type
         if connection is not None:
             params["connection"] = connection
+        if family is not None:  # UNIFIED PRINTERS
+            params["family"] = family
+        if kind is not None:  # UNIFIED PRINTERS
+            params["kind"] = kind
         if limit is not None:
             params["limit"] = limit
         if page_token is not None:
             params["page_token"] = page_token
         return self._http.get("/fleet/printers", params=params)
+
+    def supply_alerts(
+        self,
+        *,
+        state: Optional[str] = None,
+        printer_id: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Any:
+        """Labels or ribbon running low or out, across the fleet."""
+        return self._http.get("/fleet/supply-alerts", params={
+            "state": state, "printer_id": printer_id, "limit": limit,
+        })
 
     def get(self, printer_id: str) -> Any:
         """Get printer details and telemetry."""
@@ -205,14 +437,49 @@ class FleetResource:
         return self._http.get(f"/fleet/printers/{printer_id}/status")
 
     def update(self, printer_id: str, **params: Any) -> Any:
-        """Update printer metadata.
+        """Update a printer. Only the fields you pass change.
 
         Args:
             printer_id: Printer ID.
             name: New display name.
             metadata: Key-value metadata dict.
+            allowed_user_ids: Who may print on it (``[]`` = every member).
+            site_id: Site it stands in (``None`` unassigns).
+            is_hidden: Hide it from pickers.
+            is_locked: Lock it; needs ``lock_reason``.
+            lock_reason: Text shown to operators.
         """
         return self._http.put(f"/fleet/printers/{printer_id}", params)
+
+    def command(
+        self,
+        printer_id: str,
+        command: str,
+        *,
+        args: Optional[Dict[str, Any]] = None,
+        wait: Optional[bool] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Any:
+        """Send a control command to an online printer and get its answer.
+
+        ``command`` is one of STATUS, FEED, CALIBRATE, RESET, PAUSE, RESUME,
+        TEST_PRINT, WRITE_CONFIG, CANCEL_ALL, IDENTIFY, SET_MEDIA, RAW. When the
+        device has not answered (or ``wait=False``) the result has
+        ``status`` queued/pending and a ``poll_url``; use :meth:`get_command`.
+        """
+        body: Dict[str, Any] = {"command": command}
+        if args is not None:
+            body["args"] = args
+        if wait is not None:
+            body["wait"] = wait
+        if timeout_ms is not None:
+            body["timeout_ms"] = timeout_ms
+        return self._http.post(f"/fleet/printers/{_seg(printer_id)}/command", body)
+
+    def get_command(self, printer_id: str, command_id: str) -> Any:
+        """Read a command's result."""
+        return self._http.get(
+            f"/fleet/printers/{_seg(printer_id)}/commands/{_seg(command_id)}")
 
     def identify(self, printer_id: str) -> Any:
         """Flash/beep a printer to identify it physically."""
@@ -355,6 +622,7 @@ class DesignsResource:
         printer_id: str,
         data: Optional[Union[Dict[str, str], List[Dict[str, str]]]] = None,
         copies: Optional[int] = None,
+        office: Optional[Dict[str, Any]] = None,  # UNIFIED PRINTERS
     ) -> Any:
         """Print a design directly with variable data.
 
@@ -363,12 +631,16 @@ class DesignsResource:
             printer_id: Target printer ID.
             data: Variable values to fill.
             copies: Number of copies.
+            office: UNIFIED PRINTERS: sheet options when ``printer_id`` is an
+                office printer (same shape as :meth:`PrintResource.create`).
         """
         body: Dict[str, Any] = {"printer_id": printer_id}
         if data is not None:
             body["data"] = data
         if copies is not None:
             body["copies"] = copies
+        if office is not None:  # UNIFIED PRINTERS
+            body["office"] = office
         return self._http.post(f"/designs/{design_id}/print", body)
 
     def revisions(self, design_id: str, *, limit: Optional[int] = None) -> Any:
@@ -411,6 +683,14 @@ class DesignsResource:
     def update_page_element(self, design_id: str, page_id: str, element_id: str, **params: Any) -> Any:
         """Update an element on a specific page."""
         return self._http.patch(f"/designs/{design_id}/pages/{page_id}/elements/{element_id}", params)
+
+    def replace_page_element(self, design_id: str, page_id: str, element_id: str, **params: Any) -> Any:
+        """Replace an element on a specific page (PUT — every field you omit is reset)."""
+        return self._http.put(f"/designs/{design_id}/pages/{page_id}/elements/{element_id}", params)
+
+    def render_status(self, render_id: str) -> Any:
+        """Poll an async render started by :meth:`render`."""
+        return self._http.get(f"/designs/renders/{render_id}")
 
     def delete_page_element(self, design_id: str, page_id: str, element_id: str) -> Any:
         """Delete an element from a specific page."""
@@ -527,6 +807,8 @@ class ConnectResource:
 
     def __init__(self, http: HttpClient) -> None:
         self._http = http
+        self.custom = CustomConnectionsResource(http)
+        """Customer-built API connections (``/connect/custom``)."""
 
     def ingest(
         self,
@@ -637,9 +919,138 @@ class ConnectResource:
         return self._http.put(f"/connect/sources/{source_id}/mappings", {"mappings": mappings})
 
     def print(self, source_id: str, *, printer_id: str, design_id: str, **kwargs: Any) -> Any:
-        """Print labels from connector data."""
+        """Print labels from connector data.
+
+        Extra fields: ``record_ids``, ``ingest_id``, ``row_start``, ``row_end``,
+        ``row_count``, ``copies``, ``field_mappings``.
+        """
         body: Dict[str, Any] = {"printer_id": printer_id, "design_id": design_id, **kwargs}
         return self._http.post(f"/connect/sources/{source_id}/print", body)
+
+    def print_design(self, *, printer_id: str, design_id: str, **kwargs: Any) -> Any:
+        """``POST /connect/print`` — print a design from its data source.
+
+        ``source_id`` is optional: without it, the source the design is bound to
+        is used. Same row selection fields as :meth:`print`.
+        """
+        body: Dict[str, Any] = {"printer_id": printer_id, "design_id": design_id, **kwargs}
+        return self._http.post("/connect/print", body)
+
+
+class CustomConnectionsResource:
+    """Customer-built API connections (``/connect/custom``).
+
+    Credential values are write-only; responses only list their names.
+    """
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def list(self) -> Any:
+        return self._http.get("/connect/custom")
+
+    def create(self, **params: Any) -> Any:
+        """Create: ``name``, ``kind`` (marketplace/cargo/generic), ``baseUrl``,
+        ``manifest``, ``credentials``, optional ``description``."""
+        return self._http.post("/connect/custom", params)
+
+    def get(self, connection_id: str) -> Any:
+        return self._http.get(f"/connect/custom/{_seg(connection_id)}")
+
+    def update(self, connection_id: str, **params: Any) -> Any:
+        """Partial update; pass ``credentials`` only to replace them."""
+        return self._http.put(f"/connect/custom/{_seg(connection_id)}", params)
+
+    def delete(self, connection_id: str) -> Any:
+        return self._http.delete(f"/connect/custom/{_seg(connection_id)}")
+
+    def test(self, connection_id: str, **params: Any) -> Any:
+        """Test one operation: ``operationId``, ``live``, ``input``."""
+        return self._http.post(f"/connect/custom/{_seg(connection_id)}/test", params)
+
+    def execute(self, connection_id: str, *, operation_id: str, **params: Any) -> Any:
+        """Run an operation. Side-effect operations need
+        ``confirmSideEffect=True`` and an ``idempotencyKey`` unless ``dryRun``."""
+        body: Dict[str, Any] = {"operationId": operation_id, **params}
+        return self._http.post(f"/connect/custom/{_seg(connection_id)}/execute", body)
+
+
+class PassportResource:
+    """EU Digital Product Passports (``/passport``)."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def register(self, **params: Any) -> Any:
+        """Register a passport for one item."""
+        return self._http.post("/passport", params)
+
+    def update(self, **params: Any) -> Any:
+        """Push live data: ``gtin``/``serial`` or ``digital_link``, ``fields``
+        (list of ``{"key", "value"}``), optional ``measured_at``."""
+        return self._http.post("/passport/update", params)
+
+    def update_batch(self, updates: List[Dict[str, Any]]) -> Any:
+        """Up to 500 updates in one call."""
+        return self._http.post("/passport/update/batch", {"updates": updates})
+
+    def reserve_identifiers(self, **params: Any) -> Any:
+        return self._http.post("/passport/identifiers", params)
+
+    def link_succession(self, **params: Any) -> Any:
+        return self._http.post("/passport/succession", params)
+
+    def set_page(self, **params: Any) -> Any:
+        """Design the hosted page for a GTIN (``gtin``, ``page_layout``,
+        ``brand``, ``static_fields``, ...)."""
+        return self._http.post("/passport/page", params)
+
+    def generate_page(self, **params: Any) -> Any:
+        """Generate a page layout with AI (not saved)."""
+        return self._http.post("/passport/page/ai", params or None)
+
+    def resolve(self, path: str) -> Any:
+        """Resolve a GS1 Digital Link path (``01/<gtin>/21/<serial>``) as JSON."""
+        clean = "/".join(_seg(p) for p in str(path).strip("/").split("/"))
+        return self._http.get(f"/passport/resolve/{clean}", params={"format": "json"})
+
+
+class LabelsResource:
+    """GHS chemical label preview (no print)."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def preview(self, *, data: Dict[str, Any], **params: Any) -> Any:
+        """Resolve a raw chemical row: ``strict_level``, ``source_id``, ``transform``."""
+        return self._http.post("/labels/preview", {"data": data, **params})
+
+
+class UfiResource:
+    """UFI (Unique Formula Identifier) generate / decode."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def generate(self, *, vat: str, formulation_number: int,
+                 country_code: Optional[str] = None) -> Any:
+        body: Dict[str, Any] = {"vat": vat, "formulationNumber": formulation_number}
+        if country_code is not None:
+            body["countryCode"] = country_code
+        return self._http.post("/ufi/generate", body)
+
+    def decode(self, ufi: str) -> Any:
+        return self._http.post("/ufi/decode", {"ufi": ufi})
+
+
+class RelayResource:
+    """Edge-to-cloud relay status."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def status(self) -> Any:
+        return self._http.get("/relay/status")
 
 
 # ─── Resource: Render-as-a-Service ─────────────────────────────
@@ -728,6 +1139,155 @@ class AuditResource:
         """Ingest audit events in bulk."""
         return self._http.post("/audit/ingest", {"events": events})
 
+    # ── Print history (forensic record of every job) ──────────────────
+
+    def print_history(
+        self,
+        *,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+        printer_id: Optional[str] = None,
+        design_id: Optional[str] = None,
+        status: Optional[str] = None,
+        limit: Optional[int] = None,
+        page_token: Optional[str] = None,
+    ) -> Any:
+        """Query the print history (who printed what, where, when)."""
+        return self._http.get("/audit/print-history", params={
+            "start": start, "end": end, "printerId": printer_id,
+            "designId": design_id, "status": status, "limit": limit,
+            "page_token": page_token,
+        })
+
+    def print_history_entry(self, job_id: str) -> Any:
+        """Full forensic record of one print job."""
+        return self._http.get(f"/audit/print-history/{job_id}")
+
+    def print_artifacts(self, job_id: str) -> Any:
+        """List the byte-level artefacts captured for a print job."""
+        return self._http.get(f"/audit/print-history/{job_id}/artifacts")
+
+    def print_artifact(self, job_id: str, kind: str, *, as_: Optional[str] = None) -> Any:
+        """Get a signed download URL for one captured artefact."""
+        return self._http.get(f"/audit/print-history/{job_id}/artifacts/{kind}", params={"as": as_})
+
+    def verify_print(
+        self,
+        job_id: str,
+        *,
+        expect_status: Optional[str] = None,
+        expect_design_id: Optional[str] = None,
+        expect_printer_id: Optional[str] = None,
+        expect_copies: Optional[int] = None,
+    ) -> Any:
+        """Verify a print job against the compliance trail."""
+        return self._http.get(f"/audit/print-history/{job_id}/verify", params={
+            "expect_status": expect_status, "expect_design_id": expect_design_id,
+            "expect_printer_id": expect_printer_id, "expect_copies": expect_copies,
+        })
+
+    def verify_chain(
+        self, *, start_seq: Optional[int] = None, end_seq: Optional[int] = None,
+        limit: Optional[int] = None,
+    ) -> Any:
+        """Verify the integrity of the hash-chained audit log over a seq range."""
+        return self._http.get("/audit/verify-chain", params={
+            "start_seq": start_seq, "end_seq": end_seq, "limit": limit,
+        })
+
+
+class WorkflowsResource:
+    """Visual label workflows: build, test and trigger them from code."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def capabilities(self) -> Any:
+        """The workflow building contract: node types, ports and config."""
+        return self._http.get("/workflows/capabilities")
+
+    def list(self, *, limit: Optional[int] = None, page_token: Optional[str] = None) -> Any:
+        """List workflows."""
+        return self._http.get("/workflows", params={"limit": limit, "page_token": page_token})
+
+    def get(self, workflow_id: str) -> Any:
+        """Get one workflow (nodes, edges, version)."""
+        return self._http.get(f"/workflows/{workflow_id}")
+
+    def create(
+        self,
+        *,
+        name: str,
+        nodes: Optional[List[Dict[str, Any]]] = None,
+        edges: Optional[List[Dict[str, Any]]] = None,
+        enabled: bool = True,
+        description: Optional[str] = None,
+    ) -> Any:
+        """Create a workflow."""
+        body: Dict[str, Any] = {
+            "name": name, "nodes": nodes or [], "edges": edges or [], "enabled": enabled,
+        }
+        if description is not None:
+            body["description"] = description
+        return self._http.post("/workflows", body)
+
+    def replace(self, workflow_id: str, workflow: Dict[str, Any]) -> Any:
+        """Replace a workflow's whole graph (bumps its version)."""
+        return self._http.put(f"/workflows/{workflow_id}", workflow)
+
+    def update(self, workflow_id: str, **fields: Any) -> Any:
+        """Patch name, description, canvas, nodes, edges or enabled."""
+        return self._http.patch(f"/workflows/{workflow_id}", fields)
+
+    def delete(self, workflow_id: str) -> Any:
+        """Delete a workflow."""
+        return self._http.delete(f"/workflows/{workflow_id}")
+
+    def test(self, workflow_id: str, row: Optional[Dict[str, Any]] = None) -> Any:
+        """Dry-run a workflow with a sample record. Nothing prints."""
+        return self._http.post(f"/workflows/{workflow_id}/test", {"row": row or {}})
+
+    def list_triggers(self, workflow_id: str) -> Any:
+        """List the inbound trigger tokens of a workflow."""
+        return self._http.get(f"/workflows/{workflow_id}/triggers")
+
+    def create_trigger(
+        self, workflow_id: str, *, node_id: Optional[str] = None, signed: bool = False,
+    ) -> Any:
+        """Mint an inbound trigger URL. With ``signed=True`` the response carries
+        a ``secret`` (shown once) that :meth:`fire` uses to sign each call."""
+        body: Dict[str, Any] = {"signed": signed}
+        if node_id is not None:
+            body["node_id"] = node_id
+        return self._http.post(f"/workflows/{workflow_id}/triggers", body)
+
+    def delete_trigger(self, workflow_id: str, token: str) -> Any:
+        """Revoke an inbound trigger token."""
+        return self._http.delete(f"/workflows/{workflow_id}/triggers/{token}")
+
+    def fire(
+        self,
+        workflow_id: str,
+        token: str,
+        row: Dict[str, Any],
+        *,
+        secret: Optional[str] = None,
+    ) -> Any:
+        """Run a workflow with ``row`` through its inbound trigger.
+
+        Pass ``secret`` for a signed trigger: the exact request bytes are signed
+        with HMAC-SHA256 and sent as ``X-LabelInn-Signature: sha256=<hex>``.
+        """
+        raw = json.dumps(row, separators=(",", ":")).encode("utf-8")
+        headers: Dict[str, str] = {}
+        if secret:
+            digest = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+            headers["X-LabelInn-Signature"] = f"sha256={digest}"
+        return self._http.request(
+            "POST", f"/workflows/{workflow_id}/trigger/{token}",
+            raw_body=raw, extra_headers=headers,
+        )
+
 
 class ComplianceResource:
     """Serialization pool management for regulatory compliance."""
@@ -759,6 +1319,14 @@ class ComplianceResource:
     def report(self, pool_id: str) -> Any:
         """Get compliance report for a pool."""
         return self._http.get(f"/audit/compliance/pools/{pool_id}/report")
+
+    def sign(self, **params: Any) -> Any:
+        """Sign a design compliance review (opt-in ``compliance_review`` scope).
+
+        ``companyId``, ``designId``, ``decision`` (approved/rejected), ``notes``
+        (required when rejecting), ``scope``, ``reviewerRole``.
+        """
+        return self._http.post("/compliance/sign", params)
 
 
 # ─── Resource: Sites & Geo-Routing ─────────────────────────────
@@ -792,7 +1360,7 @@ class SitesResource:
 
     def nearest(self, *, lat: float, lng: float) -> Any:
         """Find the nearest site to coordinates."""
-        return self._http.get("/sites/nearest", params={"lat": lat, "lng": lng})
+        return self._http.get("/sites/nearest", params={"lat": lat, "lon": lng})
 
     def assign_printers(self, site_id: str, **params: Any) -> Any:
         """Assign printers to a site."""

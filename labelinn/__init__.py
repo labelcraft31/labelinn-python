@@ -17,12 +17,18 @@ Usage:
 """
 
 from labelinn.client import LabelInn
+from labelinn.edge import LabelInnEdge, LabelInnEdgeError, LabelInnEdgePinError
 from labelinn.errors import LabelInnError, RateLimitError
+from labelinn.resources import OFFICE_FILL_ORDERS
 from labelinn.version import __version__
 
 __all__ = [
     "LabelInn",
+    "LabelInnEdge",
+    "LabelInnEdgeError",
+    "LabelInnEdgePinError",
     "LabelInnError",
+    "OFFICE_FILL_ORDERS",
     "RateLimitError",
     "__version__",
 ]

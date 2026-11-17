@@ -10,12 +10,17 @@ from labelinn.resources import (
     DesignsResource,
     FleetGroupsResource,
     FleetResource,
+    LabelsResource,
+    PassportResource,
     PrintResource,
+    RelayResource,
     RenderResource,
     RulesResource,
     SitesResource,
+    UfiResource,
     UsageResource,
     WebhooksResource,
+    WorkflowsResource,
 )
 
 
@@ -74,6 +79,18 @@ class LabelInn:
         self.connect = ConnectResource(self._http)
         """Data Connect — enterprise data ingestion (SAP, Oracle, CSV, XML, JSON)."""
 
+        self.passport = PassportResource(self._http)
+        """EU Digital Product Passports."""
+
+        self.labels = LabelsResource(self._http)
+        """GHS chemical label preview (no print)."""
+
+        self.ufi = UfiResource(self._http)
+        """UFI generate / decode."""
+
+        self.relay = RelayResource(self._http)
+        """Edge-to-cloud relay status."""
+
         self.render = RenderResource(self._http)
         """Cloud label rendering."""
 
@@ -81,7 +98,10 @@ class LabelInn:
         """No-code automation rules engine."""
 
         self.audit = AuditResource(self._http)
-        """Audit trail and compliance management."""
+        """Audit trail, print history and compliance management."""
+
+        self.workflows = WorkflowsResource(self._http)
+        """Visual label workflows: build, test and trigger them from code."""
 
         self.sites = SitesResource(self._http)
         """Multi-site management and geo-routing."""

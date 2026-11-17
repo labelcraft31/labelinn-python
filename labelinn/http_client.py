@@ -10,6 +10,15 @@ from labelinn.version import __version__
 
 BASE_URL = "https://labelinn.com/v1"
 DEFAULT_TIMEOUT = 30
+UPLOAD_PUT_TIMEOUT = 300  # UNIFIED PRINTERS R3: floor for the storage PUT (big files)
+
+
+class ListResult(list):
+    """A list response. ``pagination`` holds ``has_more`` / ``next_page_token``
+    when the endpoint pages; pass the token back as ``page_token``."""
+
+    pagination: Dict[str, Any]
+    rate_limit: Dict[str, int]
 
 
 class HttpClient:
@@ -40,8 +49,14 @@ class HttpClient:
         body: Optional[Dict[str, Any]] = None,
         params: Optional[Dict[str, Any]] = None,
         idempotency_key: Optional[str] = None,
+        raw_body: Optional[bytes] = None,
+        extra_headers: Optional[Dict[str, str]] = None,
     ) -> Any:
-        """Execute an API request and return the parsed response data."""
+        """Execute an API request and return the parsed response data.
+
+        ``raw_body`` sends these exact bytes instead of serialising ``body`` —
+        needed when the bytes are signed (signed workflow triggers).
+        """
         url = f"{self.base_url}{path}"
 
         if params:
@@ -53,14 +68,21 @@ class HttpClient:
         headers: Dict[str, str] = {}
         if idempotency_key:
             headers["X-Idempotency-Key"] = idempotency_key
+        if extra_headers:
+            headers.update(extra_headers)
 
-        response = self._session.request(
-            method,
-            url,
-            json=body if body and method != "GET" else None,
-            headers=headers,
-            timeout=self.timeout,
-        )
+        if raw_body is not None:
+            response = self._session.request(
+                method, url, data=raw_body, headers=headers, timeout=self.timeout,
+            )
+        else:
+            response = self._session.request(
+                method,
+                url,
+                json=body if body and method != "GET" else None,
+                headers=headers,
+                timeout=self.timeout,
+            )
 
         # Parse rate limit headers
         rate_limit = {
@@ -92,11 +114,47 @@ class HttpClient:
             )
 
         result = data.get("data", data) if isinstance(data, dict) else data
+        if isinstance(result, list):
+            # Still a plain list for 2.x callers, plus the page cursor the
+            # API sends beside `data` (it used to be dropped on unwrap).
+            result = ListResult(result)
+            result.pagination = (data.get("pagination") if isinstance(data, dict) else None) or {}
+            result.rate_limit = rate_limit
         if isinstance(result, dict):
             result["_rate_limit"] = rate_limit
             if data and isinstance(data, dict) and data.get("_idempotent"):
                 result["_idempotent"] = True
         return result
+
+    def send_signed_upload(
+        self,
+        url: str,
+        data: bytes,
+        headers: Dict[str, str],
+        method: str = "PUT",
+    ) -> None:
+        """UNIFIED PRINTERS R3: send file bytes to a signed storage URL.
+
+        Goes outside the API session on purpose: the signed URL is the
+        credential, so neither the API key nor any other Authorization header
+        may be sent (``auth`` is a no-op hook so ``~/.netrc`` cannot add one).
+        Exactly ``headers`` are sent, as returned by ``POST /print/uploads``.
+        """
+        response = requests.request(
+            method,
+            url,
+            data=data,
+            headers=dict(headers),
+            auth=lambda r: r,
+            timeout=max(self.timeout, UPLOAD_PUT_TIMEOUT),
+        )
+        if not response.ok:
+            raise LabelInnError(
+                status=response.status_code,
+                code="UPLOAD_FAILED",
+                message=f"Uploading the file to storage failed (HTTP {response.status_code})",
+                raw=getattr(response, "text", None),
+            )
 
     def get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
         return self.request("GET", path, params=params)

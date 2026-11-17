@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "labelinn"
-version = "2.0.0"
+version = "3.2.0"
 description = "Official Python SDK for the LabelInn Cloud Print API. Send labels to Zebra, TSC, and Honeywell thermal printers from any system."
 readme = "README.md"
 license = {text = "MIT"}

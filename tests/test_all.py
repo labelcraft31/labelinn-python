@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""LabelInn SDK Test Suite — Python"""
+"""LabelInn SDK Test Suite — Python (LIVE: needs an API key, run as a script)
+
+    python tests/test_all.py sk_test_...
+"""
 import sys
 import os
 import json
+
+if __name__ != "__main__":
+    # Collected by `pytest tests/`: this is a live suite, not an offline test.
+    import pytest
+
+    pytest.skip("live suite - run `python tests/test_all.py <api_key>`", allow_module_level=True)
 
 # Add the SDK to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
